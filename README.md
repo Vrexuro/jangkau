@@ -2,7 +2,7 @@
 
 Aplikasi Android untuk telekonsultasi antara tenaga kesehatan di faskes yang belum punya dokter spesialis (puskesmas, klinik, rumah sakit kecil) dan dokter spesialis di kota.
 
-Proyek akhir mata kuliah Pengembangan Aplikasi Bergerak dan Pengembangan Aplikasi Informatika Medis, Informatika UII. Kelompok **Calon Dokter**:
+Proyek akhir mata kuliah Pengembangan Aplikasi Bergerak dan Pengembangan Aplikasi Informatika Medis, Informatika UII. Kelompok **Calon Doktor**:
 
 | No | Nama | NIM |
 |----|------|-----|
@@ -14,15 +14,34 @@ Proyek akhir mata kuliah Pengembangan Aplikasi Bergerak dan Pengembangan Aplikas
 
 ## Yang sudah bisa dipakai
 
-- Petugas faskes masuk dengan memilih nama dan memasukkan PIN.
-- Mencari pasien dengan NIK atau nama, mendaftarkan pasien baru beserta riwayat, obat, alergi, dan persetujuan berbagi data.
+- Faskes, dokter, dan admin masuk dengan email dan kata sandi (Firebase Authentication). Satu akun faskes dipakai bersama; petugas lalu memilih nama dan memasukkan PIN.
+- Mencari pasien yang tersimpan di HP dengan nama, atau pasien dari faskes lain dengan NIK lengkap. Mendaftarkan pasien baru beserta riwayat, obat, alergi, dan persetujuan berbagi data.
 - Membuat kasus. Prioritas (Darurat, Perlu segera, Biasa) dihitung dari tanda vital dengan aturan sederhana.
 - Dokter spesialis melihat antrean sesuai spesialisasi, lalu menjawab dengan diagnosis, saran, dan keputusan rujukan.
-- Chat per kasus, tombol telepon, dan penanda kekuatan sinyal. Video call baru aktif saat sinyal kuat dan belum tersambung ke layanan video.
+- Dokter mendaftar dengan nomor STR dan SIP. Faskes mendaftar dengan kode fasyankes. Admin RS pengampu menyetujui, menolak, menonaktifkan, atau menambah akun keduanya. Hanya akun aktif yang bisa masuk.
+- Melampirkan satu foto pada kasus, dari kamera atau galeri. Foto diperkecil dan data lokasinya dihapus.
+- Dokter mengatur status ketersediaan, dan petugas melihatnya saat membuat kasus.
+- Kasus, pasien, foto, chat, dan jawaban tersinkron antar HP. Tanpa sinyal, kiriman disimpan di HP dan dikirim saat aplikasi terbuka dan sinyal kembali.
+- Chat per kasus, tombol telepon, penanda kekuatan sinyal, dan video call dua arah saat sinyal kuat.
 
-Data masih disimpan di perangkat (Room). Akun masih data contoh di kode dengan PIN `1234`. Sinkronisasi server, verifikasi akun oleh admin, dan video call menyusul.
+Batasannya: panggilan hanya berdering saat aplikasi terbuka, dan video call bisa gagal di sebagian jaringan seluler karena belum memakai server TURN.
 
 > Ambang prioritas di `Cdss.kt` masih aturan contoh dan belum divalidasi dokter. Jangan dipakai untuk pasien sungguhan.
+
+## Menyiapkan Firebase
+
+1. Simpan `google-services.json` di folder `app/`. Berkas ini tidak ada di repositori; minta ke ketua kelompok.
+2. Di Firebase Console, aktifkan Authentication (Email/Password) dan Firestore.
+3. Salin isi `firestore.rules` ke Firestore Database > Rules, lalu Publish.
+4. Buat admin: tambah pengguna di Authentication, salin UID-nya, lalu buat dokumen Firestore di koleksi `admin` dengan Document ID sama dengan UID itu dan kolom `nama` (string).
+
+Aturan keamanan bisa diuji di komputer sendiri (butuh Node.js dan Java 21):
+
+```
+cd uji-aturan
+npm install
+npm test
+```
 
 ## Menjalankan
 
@@ -36,4 +55,4 @@ Lewat terminal:
 
 ## Teknologi
 
-Kotlin, Jetpack Compose (Material 3), Navigation Compose, ViewModel, Room (KSP).
+Kotlin, Jetpack Compose (Material 3), Navigation Compose, ViewModel, Room (KSP), Firebase Authentication, Cloud Firestore, WebRTC.

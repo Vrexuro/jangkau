@@ -11,3 +11,6 @@
 .cxx/
 *.apk
 *.aab
+/app/google-services.json
+node_modules/
+*-debug.log

@@ -1,9 +1,11 @@
 package com.calondokter.jangkau.ui
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,7 +24,12 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -38,13 +45,19 @@ import androidx.compose.runtime.produceState
 import androidx.compose.material3.OutlinedButton
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.Dispatchers
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -156,6 +169,7 @@ fun KartuKasus(k: KasusPasien, onClick: () -> Unit) {
             }
             Text("${k.namaPasien}, ${k.umurPasien} th", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
             Text(k.kasus.keluhan, style = MaterialTheme.typography.bodyMedium, maxLines = 2)
+            if (!k.kasus.terkirim) BelumTerkirim()
             Text(
                 "${k.kasus.spesialis} · ${k.kasus.faskes} · ${waktu(k.kasus.dibuatPada)}",
                 style = MaterialTheme.typography.bodySmall, color = Color(0xFF4A5370),
@@ -163,6 +177,9 @@ fun KartuKasus(k: KasusPasien, onClick: () -> Unit) {
         }
     }
 }
+
+@Composable
+fun BelumTerkirim() = Text("Belum terkirim. Dikirim otomatis saat ada sinyal.", color = Kuning, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
 
 @Composable
 fun Kosong(teks: String) {
@@ -201,3 +218,29 @@ fun Gagal(pesan: String, cobaLagi: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PilihanTurun(label: String, nilai: String, opsi: List<String>, pilih: (String) -> Unit) {
+    var buka by remember { mutableStateOf(false) }
+    ExposedDropdownMenuBox(expanded = buka, onExpandedChange = { buka = it }) {
+        OutlinedTextField(
+            value = nilai, onValueChange = {}, readOnly = true, label = { Text(label) },
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(buka) },
+            modifier = Modifier.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable).fillMaxWidth(),
+        )
+        ExposedDropdownMenu(expanded = buka, onDismissRequest = { buka = false }) {
+            opsi.forEach { s -> DropdownMenuItem(text = { Text(s) }, onClick = { pilih(s); buka = false }) }
+        }
+    }
+}
+
+/** Foto dari penyimpanan, dimuat di luar thread utama. */
+@Composable
+fun TampilFoto(key: Any, muat: suspend () -> Bitmap) {
+    val foto = rememberMuat(key) { flow { emit(muat().asImageBitmap()) }.flowOn(Dispatchers.IO) }
+    when (val m = foto.value) {
+        Muat.Memuat -> Kosong("Memuat foto…")
+        is Muat.Gagal -> Gagal(m.pesan, foto.ulang)
+        is Muat.Ada -> Image(m.data, "Foto kasus", Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)), contentScale = ContentScale.FillWidth)
+    }
+}

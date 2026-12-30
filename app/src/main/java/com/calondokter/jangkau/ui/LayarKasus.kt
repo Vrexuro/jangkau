@@ -1,7 +1,6 @@
 package com.calondokter.jangkau.ui
 
 import android.content.Intent
-import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,6 +38,7 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,27 +52,36 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
-import com.calondokter.jangkau.DOKTER
 import com.calondokter.jangkau.JangkauViewModel
 import com.calondokter.jangkau.Sesi
-import com.calondokter.jangkau.StatusDokter
+import com.calondokter.jangkau.data.Ketersediaan
 import com.calondokter.jangkau.data.StatusKasus
+import com.calondokter.jangkau.data.bacaFoto
+import com.calondokter.jangkau.data.pesanGalat
 import com.calondokter.jangkau.data.samarkanNik
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emptyFlow
 
 private val Abu = Color(0xFF4A5370)
 
 /** L-06 Detail kasus: data pasien, balasan dokter, chat, telepon/video call. Dipakai kedua peran. */
 @Composable
-fun LayarDetailKasus(vm: JangkauViewModel, id: Long, kembali: () -> Unit, jawab: (Long) -> Unit) {
+fun LayarDetailKasus(vm: JangkauViewModel, id: Long, kembali: () -> Unit, jawab: (Long) -> Unit, videoCall: (Long) -> Unit) {
+    val dokterSesi = vm.sesi is Sesi.Spesialis
     val muat = rememberMuat(id) { vm.dao.pantauKasus(id) }
     val data = (muat.value as? Muat.Ada)?.data
     val k = data?.kasus
     val pasien by remember(k?.nik) { vm.dao.pantauPasien(k?.nik ?: "") }.collectAsState(initial = null)
     val pesan by remember(id) { vm.dao.pesan(id) }.collectAsState(initial = emptyList())
+    val dokterAktif by remember { if (dokterSesi) emptyFlow() else vm.awan.dokterAktif().catch { emit(emptyList()) } }.collectAsState(initial = emptyList())
     var ketik by rememberSaveable { mutableStateOf("") }
     val jaringan = rememberJaringan()
     val ctx = LocalContext.current
-    val dokterSesi = vm.sesi is Sesi.Spesialis
+    // Aturan server memeriksa kasusnya dulu, jadi chat baru didengarkan setelah kasus sampai.
+    LaunchedEffect(id, k?.terkirim) {
+        if (k?.terkirim == true) try { vm.awan.cerminPesan(id) } catch (e: FirebaseFirestoreException) { vm.info = "Chat berhenti: ${pesanGalat(e)}" }
+    }
 
     Scaffold(topBar = { BarAtas("Detail Kasus", kembali) { ChipJaringan(jaringan) } }) { pad ->
         when (val m = muat.value) {
@@ -98,6 +107,7 @@ fun LayarDetailKasus(vm: JangkauViewModel, id: Long, kembali: () -> Unit, jawab:
                     }
                 }
             }
+            if (!k.terkirim) BelumTerkirim()
             Bagian("Keluhan") { Text(k.keluhan) }
             Bagian("Tanda vital") {
                 Text("Tensi ${k.sistolik ?: "-"}/${k.diastolik ?: "-"} · Suhu ${k.suhu ?: "-"} °C · Gula ${k.gulaDarah ?: "-"} mg/dL")
@@ -105,6 +115,7 @@ fun LayarDetailKasus(vm: JangkauViewModel, id: Long, kembali: () -> Unit, jawab:
                 if (k.penurunanKesadaran) Text("Penurunan kesadaran", color = Merah)
                 Text("Alasan prioritas: ${k.alasanPrioritas}", color = Abu, style = MaterialTheme.typography.bodySmall)
             }
+            k.foto?.let { f -> Bagian("Foto") { TampilFoto(f) { bacaFoto(vm.awan.foto(k.id, f)) } } }
             Text("Dikirim ${k.petugas} · ${k.faskes} · ${waktu(k.dibuatPada)} · ke ${k.spesialis}", color = Abu, style = MaterialTheme.typography.bodySmall)
 
             Bagian("Balasan dokter spesialis") {
@@ -141,15 +152,19 @@ fun LayarDetailKasus(vm: JangkauViewModel, id: Long, kembali: () -> Unit, jawab:
                     Icon(Icons.AutoMirrored.Filled.Send, "Kirim pesan", tint = Navy)
                 }
             }
-            val nomor = DOKTER.firstOrNull { it.spesialis == k.spesialis }?.telepon
+            // Dokter yang menjawab, atau yang paling siap di spesialisasi itu.
+            val tujuan = dokterAktif.firstOrNull { it.nama == k.dokter }
+                ?: dokterAktif.filter { it.spesialis == k.spesialis }.minByOrNull { Ketersediaan.SEMUA.indexOf(it.ketersediaan) }
+            val nomor = tujuan?.telepon
+            if (!dokterSesi && tujuan != null) Text("${tujuan.nama}: ${tujuan.ketersediaan.lowercase()}", color = Abu, style = MaterialTheme.typography.bodySmall)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedButton(
                     onClick = { ctx.startActivity(Intent(Intent.ACTION_DIAL, "tel:$nomor".toUri())) },
                     enabled = !dokterSesi && nomor != null, modifier = Modifier.weight(1f),
                 ) { Icon(Icons.Default.Call, null); Text(" Telepon") }
                 Button(
-                    onClick = { Toast.makeText(ctx, "Video call belum tersedia di versi ini", Toast.LENGTH_SHORT).show() },
-                    enabled = jaringan == Jaringan.KUAT, modifier = Modifier.weight(1f),
+                    onClick = { videoCall(k.id) },
+                    enabled = jaringan == Jaringan.KUAT && k.terkirim, modifier = Modifier.weight(1f),
                 ) { Icon(Icons.Default.Videocam, null); Text(" Video call") }
             }
             if (jaringan != Jaringan.KUAT) Text("Video call hanya aktif saat sinyal kuat. Gunakan chat atau telepon.", color = Abu, style = MaterialTheme.typography.bodySmall)
@@ -171,7 +186,7 @@ private fun Bagian(judul: String, isi: @Composable () -> Unit) {
 @Composable
 fun LayarAntrean(vm: JangkauViewModel, bukaKasus: (Long) -> Unit, keluar: () -> Unit) {
     val dokter = (vm.sesi as? Sesi.Spesialis)?.dokter ?: return
-    val antrean = rememberMuat(dokter.spesialis) { vm.dao.antrean(dokter.spesialis) }
+    val antrean = rememberMuat(dokter.spesialis) { vm.dao.kasusSpesialis(dokter.spesialis) }
     val jaringan = rememberJaringan()
     Scaffold(topBar = {
         BarAtas("Antrean Kasus") {
@@ -189,16 +204,21 @@ fun LayarAntrean(vm: JangkauViewModel, bukaKasus: (Long) -> Unit, keluar: () -> 
                 Spacer(Modifier.height(8.dp))
                 Text("Status ketersediaan", color = Abu, style = MaterialTheme.typography.labelMedium)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StatusDokter.entries.forEach { s ->
-                        FilterChip(selected = vm.statusDokter == s, onClick = { vm.statusDokter = s }, label = { Text(s.label) })
+                    Ketersediaan.SEMUA.forEach { s ->
+                        FilterChip(selected = dokter.ketersediaan == s, onClick = { vm.ubahKetersediaan(s) }, label = { Text(s) })
                     }
                 }
             }
             when (val m = antrean.value) {
                 Muat.Memuat -> item { Kosong("Memuat…") }
                 is Muat.Gagal -> item { Gagal(m.pesan, antrean.ulang) }
-                is Muat.Ada -> if (m.data.isEmpty()) item { Kosong("Tidak ada kasus yang menunggu.") }
-                    else items(m.data, key = { it.kasus.id }) { k -> KartuKasus(k) { bukaKasus(k.kasus.id) } }
+                is Muat.Ada -> {
+                    val (menunggu, riwayat) = m.data.partition { it.kasus.status == StatusKasus.MENUNGGU }
+                    if (menunggu.isEmpty()) item { Kosong("Tidak ada kasus yang menunggu.") }
+                    items(menunggu, key = { it.kasus.id }) { k -> KartuKasus(k) { bukaKasus(k.kasus.id) } }
+                    if (riwayat.isNotEmpty()) item { Text("Sudah dijawab", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium) }
+                    items(riwayat, key = { it.kasus.id }) { k -> KartuKasus(k) { bukaKasus(k.kasus.id) } }
+                }
             }
         }
     }

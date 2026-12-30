@@ -1,0 +1,102 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function uid() { return request.auth.uid; }
+    function baru() { return request.resource.data; }
+    function admin() {
+      return request.auth != null && exists(/databases/$(database)/documents/admin/$(uid()));
+    }
+    function dokter() { return get(/databases/$(database)/documents/dokter/$(uid())).data; }
+    function dokterAktif() {
+      return request.auth != null && exists(/databases/$(database)/documents/dokter/$(uid())) && dokter().status == 'Aktif';
+    }
+    function faskes() { return get(/databases/$(database)/documents/faskes/$(uid())).data; }
+    function faskesAktif() {
+      return request.auth != null && exists(/databases/$(database)/documents/faskes/$(uid())) && faskes().status == 'Aktif';
+    }
+    function pemilik(id) { return request.auth != null && uid() == id; }
+    // Pendaftar tidak bisa menyetujui akunnya sendiri.
+    function pendaftaran() {
+      return baru().status == 'Menunggu verifikasi' && baru().catatan == ''
+        && baru().diperiksaOleh == null && baru().diperiksaPada == null;
+    }
+    function berubahHanya(kolom) { return baru().diff(resource.data).affectedKeys().hasOnly(kolom); }
+
+    // Dibuat hanya lewat Firebase Console.
+    match /admin/{id} {
+      allow get: if pemilik(id);
+    }
+
+    match /dokter/{id} {
+      allow get: if pemilik(id) || admin() || (faskesAktif() && resource.data.status == 'Aktif');
+      allow list: if admin() || (faskesAktif() && resource.data.status == 'Aktif');
+      allow create: if admin() || (pemilik(id) && pendaftaran());
+      allow update: if admin() || (pemilik(id) && resource.data.status == 'Aktif' && berubahHanya(['ketersediaan'])
+        && baru().ketersediaan in ['Tersedia', 'Sibuk', 'Tidak bertugas']);
+    }
+
+    match /faskes/{id} {
+      allow get: if pemilik(id) || admin();
+      allow list: if admin();
+      allow create: if admin() || (pemilik(id) && pendaftaran());
+      allow update: if admin();
+      match /petugas/{p} {
+        allow read: if pemilik(id);
+        allow create: if pemilik(id) || admin();
+      }
+    }
+
+    // Pasien hanya bisa dibuka dengan NIK lengkap; daftar seluruh pasien tidak bisa diambil.
+    match /pasien/{nik} {
+      function sah() {
+        return baru().nik == nik && nik.matches('^[0-9]{16}$') && baru().setujuBerbagiData == true;
+      }
+      allow get: if faskesAktif();
+      allow create: if faskesAktif() && sah();
+      // Versi harus naik tepat satu, supaya data lama dari HP yang lama tanpa sinyal tidak menimpa data baru.
+      allow update: if faskesAktif() && sah() && baru().versi == resource.data.versi + 1;
+    }
+
+    function bolehKasus(k) {
+      return (faskesAktif() && k.faskesUid == uid()) || (dokterAktif() && k.spesialis == dokter().spesialis);
+    }
+    match /kasus/{id} {
+      allow read: if (faskesAktif() && resource.data.faskesUid == uid())
+        || (dokterAktif() && resource.data.spesialis == dokter().spesialis);
+      allow create: if faskesAktif() && baru().faskesUid == uid() && baru().faskes == faskes().nama
+        && baru().status == 'Menunggu jawaban' && baru().dokter == null && baru().diagnosis == null
+        && baru().prioritas in ['DARURAT', 'SEGERA', 'BIASA'] && baru().pasien.setujuBerbagiData == true;
+      allow update: if (faskesAktif() && resource.data.faskesUid == uid() && berubahHanya(['status'])
+          && resource.data.status == 'Dijawab' && baru().status == 'Selesai')
+        || (dokterAktif() && resource.data.spesialis == dokter().spesialis && resource.data.status == 'Menunggu jawaban'
+          && berubahHanya(['status', 'dokter', 'diagnosis', 'saran', 'keputusan', 'dijawabPada'])
+          && baru().status == 'Dijawab' && baru().dokter == dokter().nama);
+      match /pesan/{p} {
+        function kasus() { return get(/databases/$(database)/documents/kasus/$(id)).data; }
+        allow read: if bolehKasus(kasus());
+        allow create: if bolehKasus(kasus()) && baru().pengirimUid == uid()
+          && baru().isi is string && baru().isi.size() > 0 && baru().isi.size() <= 2000;
+      }
+    }
+
+    // Hanya mempertemukan dua HP untuk video call; dihapus saat panggilan berakhir.
+    match /panggilan/{id} {
+      function kasusnya() { return get(/databases/$(database)/documents/kasus/$(id)).data; }
+      function panggilanBaru() {
+        return bolehKasus(baru()) && baru().pemanggilUid == uid() && baru().jawaban == null
+          && baru().faskesUid == kasusnya().faskesUid && baru().spesialis == kasusnya().spesialis;
+      }
+      allow get: if (resource == null && (faskesAktif() || dokterAktif())) || bolehKasus(resource.data);
+      allow list, delete: if bolehKasus(resource.data);
+      allow create: if panggilanBaru();
+      allow update: if panggilanBaru()
+        || (bolehKasus(resource.data) && resource.data.jawaban == null && resource.data.pemanggilUid != uid()
+          && berubahHanya(['jawaban', 'penjawabUid']) && baru().penjawabUid == uid());
+    }
+
+    match /foto/{id} {
+      allow get: if bolehKasus(resource.data);
+      allow create: if faskesAktif() && baru().faskesUid == uid() && baru().isi is bytes;
+    }
+  }
+}

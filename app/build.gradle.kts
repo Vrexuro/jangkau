@@ -2,6 +2,7 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
+    alias(libs.plugins.google.services)
 }
 
 android {
@@ -16,6 +17,8 @@ android {
         targetSdk = 37
         versionCode = 1
         versionName = "0.1"
+        // Kosong = Firebase asli. Server uji lokal: -PserverUji=127.0.0.1 lalu adb reverse tcp:9099 tcp:9099 dan tcp:8080 tcp:8080
+        buildConfigField("String", "SERVER_UJI", "\"${providers.gradleProperty("serverUji").getOrElse("")}\"")
     }
 
     compileOptions {
@@ -24,6 +27,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 
@@ -41,6 +45,11 @@ dependencies {
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)
     ksp(libs.androidx.room.compiler)
+    implementation(platform(libs.firebase.bom))
+    implementation(libs.firebase.auth)
+    implementation(libs.firebase.firestore)
+    implementation(libs.kotlinx.coroutines.play.services)
+    implementation(libs.stream.webrtc.android)
     testImplementation(libs.junit)
     debugImplementation(libs.androidx.compose.ui.tooling)
 }

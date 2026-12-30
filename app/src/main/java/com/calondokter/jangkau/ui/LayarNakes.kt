@@ -1,5 +1,11 @@
 package com.calondokter.jangkau.ui
 
+import android.Manifest
+import android.content.ActivityNotFoundException
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -29,11 +35,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExposedDropdownMenuAnchorType
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -46,28 +48,38 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import com.calondokter.jangkau.FASKES_DEMO
 import com.calondokter.jangkau.JangkauViewModel
 import com.calondokter.jangkau.PENYAKIT
-import com.calondokter.jangkau.SPESIALIS
+import com.calondokter.jangkau.Sesi
+import com.calondokter.jangkau.data.Ketersediaan
 import com.calondokter.jangkau.data.Pasien
+import com.calondokter.jangkau.data.muatFoto
 import com.calondokter.jangkau.data.nikValid
 import com.calondokter.jangkau.data.nilaiPrioritas
 import com.calondokter.jangkau.data.samarkanNik
+import com.calondokter.jangkau.data.uriKamera
+import com.calondokter.jangkau.data.pesanGalat
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
 
 private val Abu = Color(0xFF4A5370)
 
@@ -78,17 +90,19 @@ fun LayarBerandaNakes(
     bukaKasus: (Long) -> Unit,
     bukaPasien: (String) -> Unit,
     pasienBaru: (String) -> Unit,
+    tambahPetugas: () -> Unit,
     keluar: () -> Unit,
 ) {
     var cari by rememberSaveable { mutableStateOf("") }
-    val kasus = rememberMuat(Unit) { vm.dao.kasusFaskes(FASKES_DEMO) }
+    val faskes = (vm.sesi as? Sesi.Nakes)?.faskes ?: return
+    val kasus = rememberMuat(faskes.uid) { vm.dao.kasusFaskes(faskes.uid) }
     val hasil by remember(cari) { vm.dao.cariPasien(cari.trim()) }.collectAsState(initial = emptyList())
     val jaringan = rememberJaringan()
     Scaffold(
         topBar = {
-            BarAtas(FASKES_DEMO) {
+            BarAtas(faskes.nama) {
                 ChipJaringan(jaringan)
-                IconButton(onClick = keluar) { Icon(Icons.AutoMirrored.Filled.Logout, "Keluar") }
+                IconButton(onClick = keluar) { Icon(Icons.AutoMirrored.Filled.Logout, "Ganti petugas") }
             }
         },
         floatingActionButton = {
@@ -105,7 +119,10 @@ fun LayarBerandaNakes(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item {
-                Text("Masuk sebagai ${vm.namaPengguna}", color = Abu, style = MaterialTheme.typography.bodyMedium)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Masuk sebagai ${vm.namaPengguna}", Modifier.weight(1f), color = Abu, style = MaterialTheme.typography.bodyMedium)
+                    TextButton(onClick = tambahPetugas) { Text("Tambah petugas") }
+                }
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(
                     value = cari, onValueChange = { cari = it },
@@ -127,9 +144,13 @@ fun LayarBerandaNakes(
                     }
                 }
                 item {
-                    if (hasil.isEmpty()) Kosong("Pasien tidak ditemukan.")
-                    if (nikValid(cari.trim()) && hasil.none { it.nik == cari.trim() })
-                        OutlinedButton(onClick = { pasienBaru(cari.trim()) }, modifier = Modifier.fillMaxWidth()) {
+                    val nik = cari.trim()
+                    // Pasien dari faskes lain hanya bisa ditemukan dengan NIK lengkap.
+                    val mencari by produceState(false, nik) { if (nikValid(nik)) { value = true; vm.muatPasien(nik); value = false } }
+                    if (mencari) Kosong("Mencari di server…")
+                    else if (hasil.isEmpty()) Kosong(if (nikValid(nik)) "Pasien tidak ditemukan." else "Tidak ada di HP ini. Ketik NIK lengkap untuk mencari di server.")
+                    if (!mencari && nikValid(nik) && hasil.none { it.nik == nik })
+                        OutlinedButton(onClick = { pasienBaru(nik) }, modifier = Modifier.fillMaxWidth()) {
                             Text("Daftarkan pasien dengan NIK ini")
                         }
                 }
@@ -166,20 +187,31 @@ fun LayarPasien(
     var alergi by rememberSaveable { mutableStateOf("") }
     var hamil by rememberSaveable { mutableStateOf(false) }
     var setuju by rememberSaveable { mutableStateOf(false) }
+    var versi by rememberSaveable { mutableStateOf(0) }
+    var dasar by rememberSaveable { mutableStateOf(0L) }
     var sudahAda by rememberSaveable { mutableStateOf(false) }
     var dimuat by rememberSaveable { mutableStateOf(false) }
     var galat by rememberSaveable { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(nikAwal) {
-        if (dimuat || !nikValid(nikAwal)) return@LaunchedEffect
-        vm.dao.pasien(nikAwal)?.let { p ->
-            nama = p.nama; umur = p.umur.toString(); jk = p.jenisKelamin; bb = p.beratBadan?.toString() ?: ""
-            penyakit = p.riwayatPenyakit.split(", ").filter { it.isNotBlank() }.toSet()
-            obat = p.obatRutin; alergi = p.alergi; hamil = p.hamil; setuju = p.setujuBerbagiData; sudahAda = true
-        }
+    fun isi(p: Pasien) {
+        nama = p.nama; umur = p.umur.toString(); jk = p.jenisKelamin; bb = p.beratBadan?.toString() ?: ""
+        penyakit = p.riwayatPenyakit.split(", ").filter { it.isNotBlank() }.toSet()
+        obat = p.obatRutin; alergi = p.alergi; hamil = p.hamil; setuju = p.setujuBerbagiData
+        versi = p.versi; dasar = p.diubahPada; sudahAda = true
+    }
+    val muat = rememberMuat(nikAwal) { flow { emit(if (!dimuat && nikValid(nikAwal)) vm.muatPasien(nikAwal) else null) } }
+    LaunchedEffect(muat.value) {
+        val m = muat.value as? Muat.Ada ?: return@LaunchedEffect
+        m.data?.let(::isi)
         dimuat = true
     }
-    val riwayatKasus by remember(nik) { vm.dao.kasusPasien(nik) }.collectAsState(initial = emptyList())
+    // Data berubah di luar formulir ini (misalnya simpanan ditolak server): isian lama tidak boleh tersimpan lagi.
+    val kini by remember(nik) { vm.dao.pantauPasien(nik) }.collectAsState(initial = null)
+    LaunchedEffect(kini) { kini?.let { if (sudahAda && it.diubahPada != dasar) isi(it) } }
+    val riwayat = rememberMuat(nik) { vm.dao.kasusPasien(nik) }
+
+    val lingkup = rememberCoroutineScope()
+    var menyimpan by remember { mutableStateOf(false) }
 
     fun simpan(lanjutKasus: Boolean) {
         galat = when {
@@ -190,18 +222,26 @@ fun LayarPasien(
             else -> null
         }
         if (galat != null) return
-        vm.cekDuplikatNik(nik, sudahAda) { duplikat ->
-            if (duplikat) { galat = "NIK ini sudah terdaftar. Cari pasien lewat beranda."; return@cekDuplikatNik }
+        menyimpan = true
+        lingkup.launch {
+            if (!sudahAda && vm.muatPasien(nik) != null) { galat = "NIK ini sudah terdaftar. Cari pasien lewat beranda."; menyimpan = false; return@launch }
             vm.simpanPasien(
                 Pasien(
                     nik, nama.trim(), umur.toInt(), jk, bb.replace(',', '.').toDoubleOrNull(),
-                    penyakit.sorted().joinToString(", "), obat.trim(), alergi.trim(), jk == "P" && hamil, setuju, "", 0,
+                    penyakit.sorted().joinToString(", "), obat.trim(), alergi.trim(), jk == "P" && hamil, setuju, versi = versi,
                 )
-            ) { sudahAda = true; if (lanjutKasus) buatKasus(nik) }
+            ) { baru -> isi(baru); menyimpan = false; if (lanjutKasus) buatKasus(nik) }
         }
     }
 
     Scaffold(topBar = { BarAtas(if (sudahAda) "Profil Pasien" else "Pasien Baru", kembali) }) { pad ->
+        // Formulir kosong tidak boleh muncul saat data lama gagal dibaca: menyimpannya akan menimpa data pasien.
+        if (!dimuat) {
+            Column(Modifier.padding(pad)) {
+                (muat.value as? Muat.Gagal)?.let { Gagal(it.pesan, muat.ulang) } ?: Kosong("Memuat…")
+            }
+            return@Scaffold
+        }
         Column(
             Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -240,13 +280,17 @@ fun LayarPasien(
             if (jk == "P") CentangBaris("Sedang hamil", hamil) { hamil = it }
             CentangBaris("Pasien setuju datanya dikirim ke dokter konsultan", setuju) { setuju = it }
             galat?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            Button(onClick = { simpan(true) }, modifier = Modifier.fillMaxWidth().height(50.dp)) {
+            Button(onClick = { simpan(true) }, enabled = !menyimpan, modifier = Modifier.fillMaxWidth().height(50.dp)) {
                 Icon(Icons.Default.Add, null); Spacer(Modifier.width(8.dp)); Text("Simpan & buat kasus")
             }
-            OutlinedButton(onClick = { simpan(false) }, modifier = Modifier.fillMaxWidth()) { Text("Simpan saja") }
-            if (riwayatKasus.isNotEmpty()) {
-                Text("Riwayat kasus", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-                riwayatKasus.forEach { k -> KartuKasus(k) { bukaKasus(k.kasus.id) } }
+            OutlinedButton(onClick = { simpan(false) }, enabled = !menyimpan, modifier = Modifier.fillMaxWidth()) { Text("Simpan saja") }
+            when (val m = riwayat.value) {
+                Muat.Memuat -> Unit
+                is Muat.Gagal -> Gagal(m.pesan, riwayat.ulang)
+                is Muat.Ada -> if (m.data.isNotEmpty()) {
+                    Text("Riwayat kasus", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                    m.data.forEach { k -> KartuKasus(k) { bukaKasus(k.kasus.id) } }
+                }
             }
         }
     }
@@ -261,10 +305,23 @@ fun CentangBaris(teks: String, nilai: Boolean, ubah: (Boolean) -> Unit) {
 }
 
 /** L-05 Kasus baru dengan prioritas otomatis (CDSS). */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LayarKasusBaru(vm: JangkauViewModel, nik: String, kembali: () -> Unit, terkirim: (Long) -> Unit) {
-    val pasien by remember(nik) { vm.dao.pantauPasien(nik) }.collectAsState(initial = null)
+    val muatPasien = rememberMuat(nik) { vm.dao.pantauPasien(nik) }
+    val pasien = (muatPasien.value as? Muat.Ada)?.data
+    val ctx = LocalContext.current
+    var foto by rememberSaveable { mutableStateOf<Uri?>(null) }
+    var bidikan by rememberSaveable { mutableStateOf<Uri?>(null) }
+    val kamera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { jadi -> if (jadi) foto = bidikan }
+    val galeri = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { if (it != null) foto = it }
+    // Karena aplikasi meminta izin kamera untuk video call, Android mewajibkan izin itu juga untuk aplikasi kamera.
+    val izinKamera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { boleh ->
+        if (!boleh) { vm.info = "Izin kamera ditolak. Aktifkan di pengaturan HP, atau pilih foto dari galeri."; return@rememberLauncherForActivityResult }
+        // foto lama bisa berasal dari kamera dan ikut terhapus saat membuat berkas baru
+        foto = null
+        bidikan = uriKamera(ctx)
+        try { kamera.launch(bidikan!!) } catch (_: ActivityNotFoundException) { vm.info = "Aplikasi kamera tidak ditemukan" }
+    }
     var keluhan by rememberSaveable { mutableStateOf("") }
     var sis by rememberSaveable { mutableStateOf("") }
     var dia by rememberSaveable { mutableStateOf("") }
@@ -272,8 +329,11 @@ fun LayarKasusBaru(vm: JangkauViewModel, nik: String, kembali: () -> Unit, terki
     var gula by rememberSaveable { mutableStateOf("") }
     var sesak by rememberSaveable { mutableStateOf(false) }
     var sadar by rememberSaveable { mutableStateOf(false) }
-    var spesialis by rememberSaveable { mutableStateOf(SPESIALIS.first()) }
-    var buka by remember { mutableStateOf(false) }
+    var spesialis by rememberSaveable { mutableStateOf("") }
+    val dokterAktif by remember { vm.awan.dokterAktif().catch { vm.info = pesanGalat(it) } }.collectAsState(initial = null)
+    // Hanya spesialisasi yang punya dokter aktif, supaya kasus tidak terkirim ke antrean kosong.
+    val aktif = dokterAktif?.map { it.spesialis }?.distinct()
+    val tujuan = spesialis.takeIf { it in aktif.orEmpty() } ?: aktif?.firstOrNull().orEmpty()
     var mengirim by remember { mutableStateOf(false) }
     val jaringan = rememberJaringan()
     val hasil = nilaiPrioritas(sis.toIntOrNull(), dia.toIntOrNull(), suhu.replace(',', '.').toDoubleOrNull(), gula.toIntOrNull(), sesak, sadar)
@@ -283,6 +343,11 @@ fun LayarKasusBaru(vm: JangkauViewModel, nik: String, kembali: () -> Unit, terki
             Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            when (val m = muatPasien.value) {
+                Muat.Memuat -> Unit
+                is Muat.Gagal -> Gagal(m.pesan, muatPasien.ulang)
+                is Muat.Ada -> if (m.data == null) Kosong("Pasien tidak ditemukan.")
+            }
             pasien?.let { p ->
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(14.dp)) {
@@ -304,16 +369,17 @@ fun LayarKasusBaru(vm: JangkauViewModel, nik: String, kembali: () -> Unit, terki
             }
             CentangBaris("Sesak napas", sesak) { sesak = it }
             CentangBaris("Penurunan kesadaran", sadar) { sadar = it }
-            ExposedDropdownMenuBox(expanded = buka, onExpandedChange = { buka = it }) {
-                OutlinedTextField(
-                    value = spesialis, onValueChange = {}, readOnly = true, label = { Text("Spesialis tujuan") },
-                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(buka) },
-                    modifier = Modifier.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable).fillMaxWidth(),
-                )
-                ExposedDropdownMenu(expanded = buka, onDismissRequest = { buka = false }) {
-                    SPESIALIS.forEach { s -> DropdownMenuItem(text = { Text(s) }, onClick = { spesialis = s; buka = false }) }
-                }
+            Text("Foto (opsional)", fontWeight = FontWeight.Bold)
+            foto?.let { f -> TampilFoto(f) { muatFoto(ctx, f) } }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton({ izinKamera.launch(Manifest.permission.CAMERA) }, Modifier.weight(1f)) { Text("Kamera") }
+                OutlinedButton({ galeri.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, Modifier.weight(1f)) { Text("Galeri") }
+                if (foto != null) OutlinedButton({ foto = null }, Modifier.weight(1f)) { Text("Hapus") }
             }
+            PilihanTurun("Spesialis tujuan", tujuan, aktif.orEmpty()) { spesialis = it }
+            if (tujuan.isNotEmpty() && dokterAktif.orEmpty().none { it.spesialis == tujuan && it.ketersediaan == Ketersediaan.TERSEDIA })
+                Text("Dokter $tujuan sedang sibuk atau tidak bertugas. Kasus tetap masuk antrean.", color = Kuning, style = MaterialTheme.typography.bodySmall)
+            if (aktif?.isEmpty() == true) Text("Belum ada dokter spesialis yang aktif. Hubungi admin RS pengampu.", color = Merah)
             Column(
                 Modifier.fillMaxWidth().background(warnaPrioritas(hasil.prioritas.name).copy(alpha = 0.12f), RoundedCornerShape(12.dp)).padding(14.dp),
             ) {
@@ -324,9 +390,9 @@ fun LayarKasusBaru(vm: JangkauViewModel, nik: String, kembali: () -> Unit, terki
             Button(
                 onClick = {
                     mengirim = true
-                    vm.kirimKasus(nik, spesialis, keluhan.trim(), sis.toIntOrNull(), dia.toIntOrNull(), suhu.replace(',', '.').toDoubleOrNull(), gula.toIntOrNull(), sesak, sadar, { mengirim = false }, terkirim)
+                    vm.kirimKasus(nik, tujuan, keluhan.trim(), sis.toIntOrNull(), dia.toIntOrNull(), suhu.replace(',', '.').toDoubleOrNull(), gula.toIntOrNull(), sesak, sadar, foto, { mengirim = false }, terkirim)
                 },
-                enabled = keluhan.isNotBlank() && pasien != null && !mengirim,
+                enabled = keluhan.isNotBlank() && pasien != null && tujuan.isNotEmpty() && !mengirim,
                 modifier = Modifier.fillMaxWidth().height(50.dp),
             ) { Text("Kirim Kasus") }
         }
